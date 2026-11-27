@@ -1,6 +1,6 @@
 name: d-h
 services:
-  frias-tobar-taller:
+  taller:
     build:
       context: ../
       Dockerfile: imagen/Dockerfile
@@ -9,12 +9,12 @@ services:
     networks:
       - bridges
     environment:
-      DB_HOST: db
+      DB_HOST: deposito
       DB_USER: root
       DB_PASSWORD: root
       DB_NAME: frias-tobar-deposito
     depends_on:
-      db:
+      deposito:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-o", "/dev/null", "http://127.0.0.1:6318/"]
@@ -22,7 +22,7 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-  db:
+  deposito:
     image: mysql:8.4
     environment:
       MYSQL_DATABASE: frias-tobar-deposito
