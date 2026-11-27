@@ -1,43 +1,53 @@
-name: d-h
 services:
   taller:
+    container_name: frias-tobar-taller
     build:
-      context: ../
-      Dockerfile: imagen/Dockerfile
+      context: ../../fuente/servicio
+      dockerfile: ../../despliegue/imagen/Dockerfile
     ports:
       - "9426:6318"
     networks:
-      - bridges
+      - puente
     environment:
-      DB_HOST: deposito
-      DB_USER: root
-      DB_PASSWORD: root
-      DB_NAME: frias-tobar-deposito
+      API_PUERTO: 6318
+      BD_SERVIDOR: deposito
+      BD_PUERTO: 3306
+      BD_NOMBRE: mesa_ayuda
+      BD_USUARIO: mesa_user
+      BD_CLAVE: mesa_password
     depends_on:
       deposito:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-o", "/dev/null", "http://127.0.0.1:6318/"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:6318/estado"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
+
   deposito:
+    container_name: frias-tobar-deposito
     image: mysql:8.4
+    networks:
+      - puente
     environment:
-      MYSQL_DATABASE: frias-tobar-deposito
-      MYSQL_USER: root
-      MYSQL_PASSWORD: root
-    volume:
-      - datos-db/var/lib/mysql
-      - ./database/poblar.sql:/docker-entrypoint-initdb.d/poblar.sql:ro
+      MYSQL_ROOT_PASSWORD: root_password
+      MYSQL_DATABASE: mesa_ayuda
+      MYSQL_USER: mesa_user
+      MYSQL_PASSWORD: mesa_password
+    volumes:
+      - acopio:/var/lib/mysql
+      - ../datos/poblar.sql:/docker-entrypoint-initdb.d/poblar.sql:ro
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" -e 'SELECT 1' \"$$MYSQL_DATABASE\" >/dev/null 2>&1"]
       interval: 10s
-      retries: 5
-      start_period: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
 volumes:
-  datos-db:
+  acopio:
+
 networks:
-  bridges:
-    driver: bridge 
+  puente:
+    driver: bridge
