@@ -1,0 +1,221 @@
+==============================================================================
+  COMPUTACIÓN EN LA NUBE · EVALUACIÓN FINAL
+  API en Node.js · Base de datos MySQL
+==============================================================================
+
+ 1. RESUMEN
+------------------------------------------------------------------------------
+  Modalidad ...... Parejas, con apuntes escritos a mano
+  Horario ........ 08:40 a 10:20 (100 minutos)
+  Entrega ........ Último push a GitHub antes de las 10:20
+  Puntaje ........ Workflow 60 pts + Revisión docente 40 pts = 100 pts
+                   Exigencia 60 % (60 pts = nota 4.0)
+
+
+ 2. CASO
+------------------------------------------------------------------------------
+  El Instituto publicará una API de Mesa de Ayuda. Cada solicitud de
+  soporte pertenece a un área (laboratorios, biblioteca, plataforma...)
+  y tiene un estado (pendiente, en_revision, resuelta).
+
+  El código de la API ya está hecho y se los entregamos. Su trabajo es
+  desplegarlo con Docker junto a una base de datos MySQL, y subirlo a
+  GitHub, donde un workflow lo evaluará automáticamente en cada push.
+
+
+ 3. LO QUE RECIBES (en tu carpeta del Escritorio)
+------------------------------------------------------------------------------
+    Archivo                 Qué es                   Dónde va
+    ----------------------  -----------------------  -------------------
+    iniciar.js              Código de la API         fuente/servicio/
+    package.json            Dependencias             fuente/servicio/
+    package-lock.json       Versiones exactas        fuente/servicio/
+    evaluacion.yml          Workflow que evalúa      .github/workflows/
+    INSTRUCCIONES.txt       Este documento           (no se sube)
+
+  NO modifiques estos archivos. En fuente/servicio/ van SOLO los archivos
+  de la API, sin agregar otros. Cualquier cambio ANULA la evaluación.
+
+
+ 4. LO QUE DEBES CREAR
+------------------------------------------------------------------------------
+  Tu repositorio debe quedar exactamente así:
+
+  nubeS2-<prefijo>/
+  ├── PAREJA                              <- tú
+  ├── .github/workflows/evaluacion.yml    (recibido)
+  ├── fuente/servicio/                    (recibido: archivos de la API)
+  └── despliegue/
+      ├── imagen/Dockerfile               <- tú
+      ├── orquestacion/docker-compose.yml <- tú
+      └── datos/poblar.sql                <- tú
+
+  <prefijo> = apellidos paternos de la pareja, en minúscula, sin tildes
+  ni ñ, en orden alfabético y unidos por guion. Ej: Soto y Pérez ->
+  perez-soto. El nombre exacto te lo mostró el script al registrarte.
+
+
+ 5. DATOS EXIGIDOS
+------------------------------------------------------------------------------
+  +-----------------------------------+------------------------------------+
+  | Elemento                          | Valor exigido                      |
+  +-----------------------------------+------------------------------------+
+  | Servicio de la API                | taller                             |
+  | Servicio de base de datos         | deposito                           |
+  | Contenedor de la API              | <prefijo>-taller                   |
+  | Contenedor de la BD               | <prefijo>-deposito                 |
+  | Puerto interno de la API          | 6318                               |
+  | Puerto publicado en la VM         | 9426                               |
+  | Red                               | puente                             |
+  | Volumen de datos                  | acopio                             |
+  | Script de inicialización          | poblar.sql                         |
+  +-----------------------------------+------------------------------------+
+
+
+ 6. REQUISITOS, ARCHIVO POR ARCHIVO
+------------------------------------------------------------------------------
+
+  6.1 PAREJA
+      Una sola línea con el <prefijo>. Nada más.
+
+  6.2 Dockerfile  (despliegue/imagen/)
+      Construye la imagen de la API en Node.js:
+        - Imagen base oficial de Node 20.
+        - Instala las dependencias con npm ci (usa package.json y
+          package-lock.json).
+        - Copia los archivos de la API.
+        - Expone el puerto 6318.
+        - Arranca la API con:   node iniciar.js
+
+  6.3 docker-compose.yml  (despliegue/orquestacion/)
+      Dos servicios, ni más ni menos:
+
+      taller (la API)
+        - Se construye con tu Dockerfile, usando fuente/servicio como
+          contexto.
+        - Contenedor: <prefijo>-taller
+        - Publica el puerto 9426 de la VM hacia el 6318 del
+          contenedor.
+        - Se configura SOLO con variables de entorno. Cuáles necesita:
+          léelo en el código y en los logs del contenedor.
+        - Se conecta a la BD usando el nombre del servicio deposito.
+        - Healthcheck que compruebe que la API responde. Cómo hacerlo:
+          investígalo.
+        - Solo debe iniciar cuando el servicio deposito esté healthy
+          (sano), no solo iniciado.
+
+      deposito (la base de datos)
+        - Imagen oficial de MySQL.
+        - Contenedor: <prefijo>-deposito
+        - Datos guardados en el volumen acopio (/var/lib/mysql).
+        - poblar.sql se carga solo al crear la BD por primera vez.
+        - Healthcheck: NO puedes usar mysqladmin ping por el socket
+          local (sin -h o con localhost). Usa otra opción o crea tu
+          propio healthcheck.
+
+      Red y volumen
+        - Red llamada puente, con driver bridge. Ambos servicios
+          conectados solo a ella.
+        - Volumen llamado acopio.
+        - Una solicitud guardada debe seguir existiendo después de
+          docker compose down y docker compose up.
+
+  6.4 poblar.sql  (despliegue/datos/)
+      Crea las tablas que la API consulta, con estos nombres exactos.
+      Los tipos de datos los eliges tú, respetando las reglas:
+
+      areas
+        id ............ entero, autoincremental, clave primaria
+        nombre ........ texto, obligatorio, único
+
+      solicitudes
+        id ............ entero, autoincremental, clave primaria
+        asunto ........ texto, obligatorio
+        area_id ....... clave foránea a areas(id)
+        estado ........ ENUM con 'pendiente', 'en_revision' y 'resuelta'
+        registrada_en . fecha y hora, se completa sola al insertar
+
+      Datos mínimos: 3 áreas y 5 solicitudes que usen los 3 estados.
+
+
+ 7. ENTREGA EN GITHUB
+------------------------------------------------------------------------------
+  - Repositorio PRIVADO llamado nubeS2-<prefijo> (el que te mostró el
+    script).
+  - Si lo creaste tú (sin ayuda del script), INVITA AL DOCENTE como
+    colaborador. Sin acceso del docente, el repo no está entregado.
+  - Cada push ejecuta el workflow. Resultado: pestaña Actions -> última
+    ejecución -> Summary (puntaje y motivo de cada falla).
+  - Haz commits frecuentes, con mensajes que describan el cambio.
+  - Lo que no esté en GitHub no se entrega. No hay entrega automática.
+
+
+ 8. RÚBRICA
+------------------------------------------------------------------------------
+
+  A) WORKFLOW AUTOMÁTICO ...................................... 60 pts
+
+  +-------------------------+-----+--------------------------------------+
+  | Categoría               | Pts | Qué se revisa                        |
+  +-------------------------+-----+--------------------------------------+
+  | Estructura              |   6 | PAREJA, ubicación de cada archivo,   |
+  |                         |     | nada fuera de lugar                  |
+  | Servicios               |   6 | Nombres, contenedores, puertos       |
+  | Images                  |   8 | Build propio, contexto y Dockerfile, |
+  |                         |     | imagen oficial de MySQL              |
+  | Networks                |   6 | Red puente bridge, ambos servicios   |
+  |                         |     | solo en ella                         |
+  | Volúmenes               |  10 | Volumen acopio, init montado,        |
+  |                         |     | persistencia tras down/up            |
+  | Healthcheck             |   8 | Ambos definidos, sin mysqladmin ping |
+  |                         |     | por socket local, ambos healthy      |
+  | Depends_on              |   4 | condition: service_healthy           |
+  | API y base de datos     |  12 | La API responde con sus datos,       |
+  |                         |     | datos mínimos, FK y ENUM             |
+  +-------------------------+-----+--------------------------------------+
+
+  B) REVISIÓN DOCENTE ......................................... 40 pts
+
+  Si se modificaron los archivos recibidos, la evaluación se ANULA.
+
+  +---------------------+-----------------------+-----------+------------+
+  | Criterio            | Logrado               | Parcial   | No logrado |
+  +---------------------+-----------------------+-----------+------------+
+  | Resultado legítimo  | 10: el puntaje del    | 5: ajustes| 0: se forzó|
+  | del workflow        | workflow refleja una  | dudosos   | el result. |
+  |                     | solución real         | menores   | (datos o   |
+  |                     |                       |           | rutas      |
+  |                     |                       |           | simuladas) |
+  +---------------------+-----------------------+-----------+------------+
+  | Commits             | 10: >= 6 commits      | 6: 4-5    | 3: 2-3     |
+  |                     | válidos repartidos    | válidos o | válidos    |
+  |                     | en la prueba          | >= 6 todos| 0: 0-1 o   |
+  |                     |                       | al final  | todo junto |
+  +---------------------+-----------------------+-----------+------------+
+  | Trabajo propio      | 10: sin pegados de    | 5: pegados| 0: bloques |
+  | (monitoreo)         | contenido externo,    | menores   | de config. |
+  |                     | archivos construidos  | (rutas,   | pegados o  |
+  |                     | de forma gradual      | comandos) | archivos   |
+  |                     |                       |           | de golpe   |
+  +---------------------+-----------------------+-----------+------------+
+  | Calidad del         | 10: ordenado,         | 5: funcio-| 0: incohe- |
+  | Dockerfile y compose| coherente, sin        | na pero   | rente o    |
+  |                     | redundancias          | desordena-| copiado de |
+  |                     |                       | do        | otro caso  |
+  +---------------------+-----------------------+-----------+------------+
+
+  Commit VÁLIDO: cambia un archivo que tú creaste con un cambio real (no
+  solo espacios o comentarios), tiene un mensaje que describe el cambio
+  ("agrega healthcheck a deposito" sí; "update" o "cambios" no) y no repite
+  el anterior.
+
+
+ 9. MONITOREO
+------------------------------------------------------------------------------
+  Desde el registro hasta que el docente cierre la sección se registran
+  comandos, texto pegado, la terminal, cambios en archivos, actividad en
+  GitHub, la ventana activa, el texto copiado (portapapeles) y capturas
+  periódicas de la pantalla de la VM, asociados a tu RUT (Ley 21.719).
+  Trabaja siempre en una terminal abierta después de la instalación.
+
+==============================================================================

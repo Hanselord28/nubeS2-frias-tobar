@@ -1,0 +1,313 @@
+# ============================================================================
+#  Computación en la Nube — Evaluación Final · Sección S2
+#  Workflow de evaluación automática (60 puntos).
+#  NO MODIFICAR ESTE ARCHIVO. Su integridad se verifica al corregir.
+# ============================================================================
+name: Evaluacion S2
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evaluacion-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COMPOSE_FILE: despliegue/orquestacion/docker-compose.yml
+  INIT_FILE: despliegue/datos/poblar.sql
+  APP: "taller"
+  BD: "deposito"
+  RED: "puente"
+  VOL: "acopio"
+  PUERTO_APP: "6318"
+  PUERTO_HOST: "9426"
+  # archivo:blob-git de fuente/servicio entregado por el docente
+  HUELLAS_PHP: "index.php:b93074379511c4322b5afe932e3981de24dfc67a iniciar.sh:df1ea46c9fb32c98c8cf6e10e364387624671458"
+  HUELLAS_NODE: "iniciar.js:cf62959b9705cf5ca13e3d2050a2315ddd890b26 package-lock.json:dc3b25174a73469462f1bdf87b5ebd59c4386c2a package.json:0e7fbcbcfe704dabbc5bdce2d16da958c5edcbb0"
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -o pipefail {0}
+
+jobs:
+  evaluar:
+    name: Evaluar entrega
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Obtener repositorio
+        uses: actions/checkout@v4
+
+      # ----------------------------------------------------------------------
+      - name: "0. Preparar evaluador"
+        run: |
+          cat > "$RUNNER_TEMP/lib.sh" <<'EOF'
+          RES="$RUNNER_TEMP/resultados.tsv"
+          CFG="$RUNNER_TEMP/config.json"
+          registrar() { # categoria nombre max obtenido detalle
+            printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$RES"
+            if [ "$4" = "$3" ]; then echo "✅ [$1] $2 ($4/$3)"
+            else echo "❌ [$1] $2 ($4/$3) — $5"; echo "::error title=$1 - $2::$5"; fi
+          }
+          # chequear categoria "nombre" puntos "mensaje si falla" 'expresion bash'
+          chequear() {
+            local cat="$1" nom="$2" pts="$3" msg="$4"; shift 4
+            if eval "$*" >/dev/null 2>&1; then registrar "$cat" "$nom" "$pts" "$pts" ""
+            else registrar "$cat" "$nom" "$pts" 0 "$msg"; fi
+          }
+          jqc() { jq -e --arg p "$P" --arg w "$GITHUB_WORKSPACE" --arg app "$APP" --arg bd "$BD" \
+                     --arg red "$RED" --arg vol "$VOL" "$1" "$CFG"; }
+          dc() { docker compose -f "$COMPOSE_FILE" "$@"; }
+          sql_bd() {
+            docker exec "$P-$BD" sh -c '
+              R="$MYSQL_ROOT_PASSWORD"
+              if [ -n "$R" ]; then U=root; C="$R";
+              else U="$MYSQL_USER"; C="$MYSQL_PASSWORD"; fi
+              mysql -h127.0.0.1 -u"$U" -p"$C" -N -B -e "$0" 2>/dev/null' "$1"
+          }
+          # Comando del healthcheck de la BD como texto plano (sin CMD/CMD-SHELL).
+          hc_bd() { jq -r --arg bd "$BD" '.services[$bd].healthcheck.test // empty
+            | if type=="array" then (if (.[0]=="CMD" or .[0]=="CMD-SHELL") then .[1:] else . end | join(" ")) else . end' "$CFG"; }
+          # mysqladmin ping sin host (socket) o contra localhost responde durante la inicialización.
+          hc_sin_socket() {
+            local t h; t="$(hc_bd)"
+            [ -n "$t" ] || return 1
+            echo "$t" | grep -q 'mysqladmin' || return 0
+            echo "$t" | grep -qi -- '--protocol[= ]*tcp' && return 0
+            h="$(echo "$t" | grep -oE -- '(-h ?|--host[= ])[^ ]+' | head -n1 | sed -E 's/^(-h ?|--host[= ])//; s/["'"'"']//g')"
+            [ -n "$h" ] && [ "$h" != localhost ]
+          }
+          EOF
+          : > "$RUNNER_TEMP/resultados.tsv"
+
+          if grep -Eq '^[a-z]+(-[a-z]+)?$' PAREJA 2>/dev/null && [ "$(wc -l < PAREJA)" -le 1 ]; then
+            P="$(tr -d '[:space:]' < PAREJA)"
+          else
+            P="pareja-invalida"
+            echo "::error title=PAREJA::Formato inválido. Debe ser apellido-apellido en minúscula, sin tildes (ej: perez-soto)."
+          fi
+          echo "P=$P" >> "$GITHUB_ENV"
+          echo "Prefijo: $P · Servicios: $APP / $BD · Red: $RED · Volumen: $VOL"
+
+      # ----------------------------------------------------------------------
+      - name: "1. Integridad de los archivos entregados"
+        run: |
+          coincide() { # lista "archivo:blob ..."
+            local par f esperado actual
+            for par in $1; do
+              f="${par%%:*}"
+              [ "$(git hash-object "fuente/servicio/$f" 2>/dev/null)" = "${par#*:}" ] || { echo "  distinto o ausente: $f"; return 1; }
+            done
+            esperado="$(for par in $1; do echo "${par%%:*}"; done | sort)"
+            actual="$(git ls-files fuente/servicio | sed 's#^fuente/servicio/##' | sort)"
+            [ "$esperado" = "$actual" ] || { echo "  archivos de más o de menos en fuente/servicio:"; diff <(echo "$esperado") <(echo "$actual"); return 1; }
+          }
+          if [ -f fuente/servicio/index.php ]; then L=php; LISTA="$HUELLAS_PHP"; else L=node; LISTA="$HUELLAS_NODE"; fi
+          echo "Lenguaje detectado: $L"
+          if coincide "$LISTA"; then
+            echo "INTEGRIDAD=ok" >> "$GITHUB_ENV"; echo "✅ fuente/servicio sin modificaciones"
+          else
+            echo "INTEGRIDAD=falla" >> "$GITHUB_ENV"
+            echo "::error title=Integridad::fuente/servicio no coincide con lo entregado. La evaluación queda ANULADA."
+          fi
+
+      # ----------------------------------------------------------------------
+      - name: "2. Estructura del repositorio"
+        if: always()
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          K="Estructura"
+          chequear $K "PAREJA con formato apellido-apellido" 1 \
+            "PAREJA debe tener una sola línea: apellidos en minúscula, sin tildes, separados por guion" \
+            '[ "$P" != "pareja-invalida" ]'
+          chequear $K "docker-compose.yml en despliegue/orquestacion/" 1 \
+            "No existe $COMPOSE_FILE" '[ -f "$COMPOSE_FILE" ]'
+          chequear $K "Dockerfile en despliegue/imagen/" 1 \
+            "No existe despliegue/imagen/Dockerfile" '[ -f despliegue/imagen/Dockerfile ]'
+          chequear $K "poblar.sql en despliegue/datos/" 1 \
+            "No existe $INIT_FILE" '[ -f "$INIT_FILE" ]'
+          chequear $K "Workflow en .github/workflows/" 1 \
+            "evaluacion.yml debe estar en .github/workflows/" '[ -f .github/workflows/evaluacion.yml ]'
+          EXTRA="$(find . -path ./.git -prune -o -type f \( -iname 'docker-compose*.y*ml' -o -iname 'compose*.y*ml' \
+                  -o -iname 'Dockerfile*' -o -iname '*.sql' \) -print \
+                  | grep -vxF -e "./$COMPOSE_FILE" -e ./despliegue/imagen/Dockerfile -e "./$INIT_FILE" || true)"
+          [ -n "$EXTRA" ] && echo "Archivos fuera de lugar:" && echo "$EXTRA"
+          chequear $K "Sin Dockerfile/compose/sql fuera de su carpeta" 1 \
+            "Hay archivos de despliegue fuera de su carpeta: $(echo $EXTRA)" '[ -z "$EXTRA" ] && [ -f "$COMPOSE_FILE" ]'
+
+      # ----------------------------------------------------------------------
+      - name: "3. Análisis del docker-compose"
+        if: always()
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          if ! dc config --format json > "$CFG" 2> "$RUNNER_TEMP/config.err"; then
+            echo "::error title=Compose::docker compose config falló"; cat "$RUNNER_TEMP/config.err"; echo '{}' > "$CFG"
+          fi
+
+          K="Servicios"
+          chequear $K "Exactamente 2 servicios: $APP y $BD" 2 \
+            "Los servicios deben llamarse exactamente $APP y $BD" \
+            'jqc "(.services|keys) == ([\$app, \$bd]|sort)"'
+          chequear $K "Contenedores $P-$APP y $P-$BD" 2 \
+            "container_name debe ser $P-$APP y $P-$BD" \
+            'jqc ".services[\$app].container_name==(\$p+\"-\"+\$app) and .services[\$bd].container_name==(\$p+\"-\"+\$bd)"'
+          chequear $K "Puerto host $PUERTO_HOST -> $APP:$PUERTO_APP" 2 \
+            "$APP debe publicar el puerto $PUERTO_HOST del host hacia el $PUERTO_APP del contenedor" \
+            'jqc "any(.services[\$app].ports[]?; .target==$PUERTO_APP and (.published|tostring)==\"$PUERTO_HOST\")"'
+
+          K="Images"
+          chequear $K "$BD usa la imagen oficial de MySQL" 2 \
+            "$BD debe usar la imagen oficial mysql" \
+            'jqc "(.services[\$bd].image // \"\")|test(\"^(docker\\\\.io/)?(library/)?mysql(:|$)\")"'
+          CTX="$(jq -r --arg a "$APP" '.services[$a].build.context // empty' "$CFG")"
+          DF="$(jq -r --arg a "$APP" '.services[$a].build.dockerfile // "Dockerfile"' "$CFG")"
+          case "$DF" in /*) DFR="$DF" ;; *) DFR="$CTX/$DF" ;; esac
+          DFR="$(realpath -m "$DFR" 2>/dev/null)"
+          echo "build.context = $CTX"; echo "Dockerfile resuelto = $DFR"
+          chequear $K "build de $APP: contexto fuente/servicio y Dockerfile de despliegue/imagen" 2 \
+            "$APP debe construirse con contexto fuente/servicio y el Dockerfile de despliegue/imagen" \
+            '[ "$CTX" = "$GITHUB_WORKSPACE/fuente/servicio" ] && [ "$DFR" = "$GITHUB_WORKSPACE/despliegue/imagen/Dockerfile" ]'
+
+          K="Networks"
+          chequear $K "Red $RED declarada con driver bridge" 3 \
+            "Debe declararse la red $RED con driver: bridge" \
+            'jqc ".networks[\$red] != null and .networks[\$red].driver==\"bridge\""'
+          chequear $K "$APP y $BD conectados solo a la red $RED" 2 \
+            "Ambos servicios deben estar únicamente en la red $RED" \
+            'jqc "(.services[\$app].networks|keys)==[\$red] and (.services[\$bd].networks|keys)==[\$red]"'
+
+          K="Volumenes"
+          chequear $K "Volumen $VOL en /var/lib/mysql de $BD" 3 \
+            "$BD debe guardar /var/lib/mysql en el volumen $VOL" \
+            'jqc "any(.services[\$bd].volumes[]?; .type==\"volume\" and .source==\$vol and .target==\"/var/lib/mysql\") and .volumes[\$vol] != null"'
+          chequear $K "poblar.sql montado en /docker-entrypoint-initdb.d" 3 \
+            "$INIT_FILE debe montarse en /docker-entrypoint-initdb.d" \
+            'jqc "any(.services[\$bd].volumes[]?; .type==\"bind\" and (.target|startswith(\"/docker-entrypoint-initdb.d\")) and (.source==(\$w+\"/$INIT_FILE\") or .source==(\$w+\"/despliegue/datos\")))"'
+
+          K="Healthcheck"
+          chequear $K "Healthcheck definido en $BD" 2 \
+            "$BD no tiene healthcheck" \
+            'jqc ".services[\$bd].healthcheck.test != null and (.services[\$bd].healthcheck.disable // false)==false"'
+          echo "Healthcheck de $BD: $(hc_bd)"
+          chequear $K "Healthcheck de $BD sin mysqladmin ping por socket local" 2 \
+            "No está permitido mysqladmin ping sin -h o con localhost: use otra opción o cree su propio healthcheck" \
+            'hc_sin_socket'
+          chequear $K "Healthcheck definido en $APP" 2 \
+            "$APP no tiene healthcheck" \
+            'jqc ".services[\$app].healthcheck.test != null and (.services[\$app].healthcheck.disable // false)==false"'
+
+          K="Depends_on"
+          chequear $K "$APP depende de $BD con condition: service_healthy" 4 \
+            "$APP debe esperar a que $BD esté healthy (depends_on con condition)" \
+            'jqc ".services[\$app].depends_on[\$bd].condition==\"service_healthy\""'
+
+      # ----------------------------------------------------------------------
+      - name: "4. Construcción de la imagen"
+        if: always()
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          if dc build 2>&1 | tee "$RUNNER_TEMP/build.log"; then OK=1; else OK=0; fi
+          chequear Images "docker compose build sin errores" 4 \
+            "Falló la construcción de la imagen. Revise el log de este paso" '[ $OK = 1 ]'
+
+      # ----------------------------------------------------------------------
+      - name: "5. Levantar servicios"
+        if: always()
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          dc up -d --wait --wait-timeout 180 || true
+          echo "---- docker compose ps ----"; dc ps -a || true
+          echo "---- logs ----"; dc logs --no-color --tail 60 || true
+          estado() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}sin-healthcheck{{end}}' "$1" 2>/dev/null; }
+          chequear Healthcheck "Ambos contenedores en estado healthy" 2 \
+            "$P-$BD=$(estado $P-$BD) / $P-$APP=$(estado $P-$APP)" \
+            '[ "$(estado $P-$BD)" = healthy ] && [ "$(estado $P-$APP)" = healthy ]'
+
+      # ----------------------------------------------------------------------
+      - name: "6. Verificación en ejecución"
+        if: always()
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          redes() { docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$1" 2>/dev/null | xargs; }
+          RA="$(redes "$P-$APP")"; RB="$(redes "$P-$BD")"
+          echo "Redes de $P-$APP: $RA"; echo "Redes de $P-$BD: $RB"
+          chequear Networks "En ejecución, ambos contenedores comparten la red $RED" 1 \
+            "Los contenedores no están en la misma red $RED" \
+            '[ -n "$RA" ] && [ "$RA" = "$RB" ] && echo "$RA" | grep -Eq "(^|_)${RED}$"'
+
+          URL="http://localhost:$PUERTO_HOST"
+          K="API"
+          chequear $K "GET /estado -> 200" 3 \
+            "$URL/estado no responde 200" \
+            '[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 $URL/estado)" = 200 ]'
+          curl -s --max-time 5 "$URL/api/areas" > "$RUNNER_TEMP/cat.json"
+          curl -s --max-time 5 "$URL/api/solicitudes" > "$RUNNER_TEMP/rec.json"
+          echo "areas: $(head -c 400 $RUNNER_TEMP/cat.json)"; echo "solicitudes: $(head -c 600 $RUNNER_TEMP/rec.json)"
+          chequear $K "GET /api/areas: al menos 3 áreas" 2 \
+            "/api/areas debe devolver al menos 3 áreas" \
+            'jq -e "type==\"array\" and length>=3" "$RUNNER_TEMP/cat.json"'
+          chequear $K "GET /api/solicitudes: ≥5 solicitudes con los 3 estados" 4 \
+            "/api/solicitudes debe devolver al menos 5 solicitudes con área y los estados pendiente, en_revision y resuelta" \
+            'jq -e "type==\"array\" and length>=5 and all(.[]; (.area//\"\")!=\"\") and ([.[].estado]|unique)==[\"en_revision\",\"pendiente\",\"resuelta\"]" "$RUNNER_TEMP/rec.json"'
+
+          DBN="$(docker exec "$P-$APP" printenv BD_NOMBRE 2>/dev/null)"
+          FK="$(sql_bd "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='$DBN' AND TABLE_NAME='solicitudes' AND COLUMN_NAME='area_id' AND REFERENCED_TABLE_NAME='areas'")"
+          TIPO="$(sql_bd "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$DBN' AND TABLE_NAME='solicitudes' AND COLUMN_NAME='estado'")"
+          echo "BD=$DBN  FK=$FK  estado=$TIPO"
+          chequear $K "Esquema: FK solicitudes.area_id y estado ENUM" 3 \
+            "solicitudes.area_id debe ser FK a areas y estado debe ser ENUM" \
+            '[ "${FK:-0}" -ge 1 ] && echo "$TIPO" | grep -q "^enum("'
+
+      # ----------------------------------------------------------------------
+      - name: "7. Persistencia de datos"
+        if: always()
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          URL="http://localhost:$PUERTO_HOST"
+          MARCA="persistencia-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          CAT="$(jq -r '.[0].id // 1' "$RUNNER_TEMP/cat.json" 2>/dev/null || echo 1)"
+          COD="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' \
+                 -d "{\"asunto\":\"$MARCA\",\"area_id\":$CAT}" "$URL/api/solicitudes")"
+          echo "POST /api/solicitudes -> $COD"
+          dc down || true
+          dc up -d --wait --wait-timeout 180 || true
+          chequear Volumenes "El registro sobrevive a down/up" 4 \
+            "Se creó una solicitud, se hizo docker compose down y up, y el dato no estaba" \
+            '[ "$COD" = 201 ] && curl -s --max-time 5 "$URL/api/solicitudes" | jq -e --arg m "$MARCA" "any(.[]; .asunto==\$m)"'
+
+      # ----------------------------------------------------------------------
+      - name: "8. Resultado"
+        if: always()
+        run: |
+          RES="$RUNNER_TEMP/resultados.tsv"
+          MAX=$(awk -F'\t' '{s+=$3} END{print s+0}' "$RES")
+          OBT=$(awk -F'\t' '{s+=$4} END{print s+0}' "$RES")
+          {
+            echo "# Evaluación S2 — \`${P}\`"
+            echo
+            if [ "$INTEGRIDAD" != "ok" ]; then
+              echo "> [!CAUTION]"
+              echo "> **EVALUACIÓN ANULADA:** se modificaron los archivos de \`fuente/servicio\`."
+              echo
+            fi
+            echo "**Puntaje workflow: ${OBT} / ${MAX}** _(la revisión docente, 40 pts, es aparte)_"
+            echo
+            echo "| Categoría | Criterio | Puntos | Detalle |"
+            echo "|---|---|---|---|"
+            awk -F'\t' '{ ic = ($3==$4) ? "✅" : "❌"; printf "| %s | %s %s | %s/%s | %s |\n", $1, ic, $2, $4, $3, $5 }' "$RES"
+            echo
+            echo "### Por categoría"
+            echo "| Categoría | Puntos |"
+            echo "|---|---|"
+            awk -F'\t' '{m[$1]+=$3; o[$1]+=$4; if(!($1 in v)){v[$1]=1; ord[++n]=$1}} END{for(i=1;i<=n;i++) printf "| %s | %s/%s |\n", ord[i], o[ord[i]], m[ord[i]]}' "$RES"
+            echo
+            echo "_Commit evaluado: \`${GITHUB_SHA}\`_"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "PUNTAJE WORKFLOW: $OBT / $MAX  (integridad: $INTEGRIDAD)"
+          docker compose -f "$COMPOSE_FILE" down -v >/dev/null 2>&1 || true
+          [ "$INTEGRIDAD" = "ok" ] && [ "$OBT" = "$MAX" ]

@@ -1,0 +1,13 @@
+{
+  "name": "api-mesa-ayuda",
+  "version": "1.0.0",
+  "private": true,
+  "description": "API de la mesa de ayuda del instituto",
+  "main": "iniciar.js",
+  "scripts": {
+    "start": "node iniciar.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.11.0"
+  }
+}

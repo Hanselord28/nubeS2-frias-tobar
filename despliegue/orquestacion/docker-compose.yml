@@ -1,0 +1,44 @@
+name: d-h
+services:
+  app:
+    build:
+      context: ../
+      Dockerfile: imagen/Dockerfile
+    ports:
+      - "9426:6318"
+    networks:
+      - bridges
+    environment:
+      DB_HOST: db
+      DB_USER: root
+      DB_PASSWORD: root
+      DB_NAME: frias-tobar-deposito
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-o", "/dev/null", "http://127.0.0.1:6318/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: frias-tobar-deposito
+      MYSQL_USER: root
+      MYSQL_PASSWORD: root
+    volume:
+      - datos-db/var/lib/mysql
+      - ./database/poblar.sql:/docker-entrypoint-initdb.d/poblar.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      retries: 5
+      start_period: 10s
+volumes:
+  datos-db:
+networks:
+  bridges:
+    driver: bridge
+      
