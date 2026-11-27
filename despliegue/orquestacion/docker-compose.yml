@@ -40,5 +40,4 @@ volumes:
   datos-db:
 networks:
   bridges:
-    driver: bridge
-      
+    driver: bridge 

@@ -1,6 +1,6 @@
 FROM node:20-alpine
 
-WORKDIR ../../fuente/servicio/
+WORKDIR /servicio
 
 COPY package*.json ./
 
