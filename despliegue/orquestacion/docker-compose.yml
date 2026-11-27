@@ -1,6 +1,6 @@
 name: d-h
 services:
-  app:
+  taller:
     build:
       context: ../
       Dockerfile: imagen/Dockerfile
