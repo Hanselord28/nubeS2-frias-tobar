@@ -1,6 +1,6 @@
 name: d-h
 services:
-  taller:
+  frias-tobar-taller:
     build:
       context: ../
       Dockerfile: imagen/Dockerfile
